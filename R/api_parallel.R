@@ -9,18 +9,24 @@
 #'
 .parallel_stop <- function(started, cleanup_vars = character(0L)) {
     if (started) {
-        if (.parallel_is_open()) {
-            tryCatch(
-                {
-                    parallel::stopCluster(sits_env[["cluster"]])
-                },
-                finally = {
-                    sits_env[["cluster"]] <- NULL
-                    sits_env[["cluster_setup"]] <- NULL
-                    sits_env[["cluster_exports"]] <- NULL
+        # the files of the exported values go also if the stop fails
+        tryCatch(
+            {
+                if (.parallel_is_open()) {
+                    tryCatch(
+                        {
+                            parallel::stopCluster(sits_env[["cluster"]])
+                        },
+                        finally = {
+                            sits_env[["cluster"]] <- NULL
+                            sits_env[["cluster_setup"]] <- NULL
+                            sits_env[["cluster_exports"]] <- NULL
+                        }
+                    )
                 }
-            )
-        }
+            },
+            finally = .parallel_export_remove()
+        )
     } else if (.parallel_is_open() && .has(cleanup_vars)) {
         # cleanup applies to cluster workers only; sequential processing
         # exports nothing (see .parallel_start)
@@ -36,6 +42,8 @@
                 )
             )
         )
+        # the workers no longer hold a promise that reads these files
+        .parallel_export_remove(cleanup_vars)
     }
 }
 
@@ -151,10 +159,20 @@
     parallel::clusterEvalQ(cl = cl, expr = .libPaths(lib_paths))
     # Set environment variables
     parallel::clusterEvalQ(cl = cl, expr = do.call(Sys.setenv, env_vars))
-    # Do not allow torch run with multiple threads
-    if (.torch_is_functional()) {
-        parallel::clusterEvalQ(cl = cl, expr = torch::torch_set_num_threads(1L))
-    }
+    # Do not allow torch run with multiple threads. The hook sets one
+    # thread when a worker loads torch, so the cluster starts without it
+    parallel::clusterEvalQ(cl = cl, expr = local({
+        set_threads <- function(...) {
+            tryCatch(
+                torch::torch_set_num_threads(1L),
+                error = function(e) NULL
+            )
+        }
+        setHook(packageEvent("torch", "onLoad"), set_threads)
+        if (isNamespaceLoaded("torch")) {
+            set_threads()
+        }
+    }))
     # export debug flag; .debug is passed by value (its namespace resolves
     # on the worker at deserialization), avoiding a sits::: self-reference
     parallel::clusterCall(
@@ -206,13 +224,143 @@
         exports <- new.env(parent = emptyenv())
         sits_env[["cluster_exports"]] <- exports
     }
-    list2env(mget(export_vars, envir = envir, inherits = TRUE), envir = exports)
-    parallel::clusterExport(
-        cl = sits_env[["cluster"]],
-        varlist = export_vars,
-        envir = exports
+    values <- mget(export_vars, envir = envir, inherits = TRUE)
+    list2env(values, envir = exports)
+    # each value is written once to a file for all workers; a worker builds
+    # it on first use, so the session does not wait while workers load a
+    # package, and no copy of the value is held in memory
+    # a value that cannot be written (a temporary directory smaller than
+    # the value) has no file and goes to the workers eagerly
+    files <- purrr::compact(purrr::map(values, function(value) {
+        tryCatch(.parallel_export_write(value), error = function(e) NULL)
+    }))
+    done <- FALSE
+    on.exit(if (!done) unlink(unlist(files)), add = TRUE)
+    eager <- setdiff(names(values), names(files))
+    if (length(files) > 0L) {
+        parallel::clusterCall(
+            cl = sits_env[["cluster"]],
+            fun = .parallel_assign,
+            paths = files
+        )
+    }
+    if (length(eager) > 0L) {
+        parallel::clusterExport(
+            cl = sits_env[["cluster"]],
+            varlist = eager,
+            envir = exports
+        )
+    }
+    done <- TRUE
+    # the workers hold the new values, so the old files of these names go
+    old <- sits_env[["cluster_export_files"]]
+    sits_env[["cluster_export_files"]] <- c(
+        old[setdiff(names(old), names(values))], files
+    )
+    unlink(unlist(old[intersect(names(old), names(values))]))
+    invisible(NULL)
+}
+#' @title Write an exported value to a file of the session
+#' @name .parallel_export_write
+#' @keywords internal
+#' @noRd
+#' @param value  Value to be written.
+#' @return Path of the file; the file is removed if the write fails.
+#'
+.parallel_export_write <- function(value) {
+    path <- tempfile("sits_export_")
+    ok <- FALSE
+    con <- file(path, "wb")
+    on.exit({
+        close(con)
+        if (!ok) unlink(path)
+    })
+    serialize(value, con, xdr = FALSE)
+    ok <- TRUE
+    path
+}
+#' @title Remove the files of exported values
+#' @name .parallel_export_remove
+#' @keywords internal
+#' @noRd
+#' @param names  Names of the exported variables; all if NULL.
+#' @return No value, called for side effect.
+#'
+.parallel_export_remove <- function(names = NULL) {
+    files <- sits_env[["cluster_export_files"]]
+    if (is.null(names)) {
+        names <- names(files)
+    }
+    names <- intersect(names, names(files))
+    unlink(unlist(files[names]))
+    sits_env[["cluster_export_files"]] <- files[setdiff(names(files), names)]
+    invisible(NULL)
+}
+#' @title Make exported values available in the global environment of a worker
+#' @name .parallel_assign
+#' @keywords internal
+#' @noRd
+#' @description Runs in a worker and answers at once. Each name is a promise
+#'   that unserializes its value from a file on first use. It is sent by
+#'   value (its namespace resolves on the worker), as done for `.debug`.
+#' @param paths  Named list of file paths, one serialized value per name.
+#' @return No value, called for side effect.
+#'
+.parallel_assign <- function(paths) {
+    purrr::iwalk(paths, .parallel_promise)
+    invisible(NULL)
+}
+#' @title Create the promise of one exported value in a worker
+#' @name .parallel_promise
+#' @keywords internal
+#' @noRd
+#' @description The promise keeps the frame of this call, which holds only
+#'   its own path.
+#' @param path  Path of the file with the serialized value.
+#' @param name  Name of the variable in the global environment.
+#' @return No value, called for side effect.
+#'
+.parallel_promise <- function(path, name) {
+    delayedAssign(
+        name, .parallel_unserialize(path), assign.env = globalenv()
     )
     invisible(NULL)
+}
+#' @title Unserialize a value exported to a worker
+#' @name .parallel_unserialize
+#' @keywords internal
+#' @noRd
+#' @param path  Path of the file with a serialized value.
+#' @return The value; an error if a namespace of the value cannot be loaded.
+#'
+.parallel_unserialize <- function(path) {
+    # a namespace that fails to load is replaced by the global environment,
+    # with a warning only if this variable is "false"; a wrong value must
+    # be an error
+    var <- "_R_NO_REPORT_MISSING_NAMESPACES_"
+    old <- Sys.getenv(var, unset = NA_character_)
+    do.call(Sys.setenv, stats::setNames(list("false"), var))
+    on.exit(
+        if (is.na(old)) {
+            Sys.unsetenv(var)
+        } else {
+            do.call(Sys.setenv, stats::setNames(list(old), var))
+        },
+        add = TRUE
+    )
+    con <- file(path, "rb")
+    on.exit(close(con), add = TRUE)
+    # the load of a package may draw: the job keeps its random numbers
+    withCallingHandlers(
+        .rng_protect(unserialize(con)),
+        warning = function(w) {
+            # the message is translated, so the fixed string is matched;
+            # any other warning goes on
+            if (grepl("GlobalEnv", conditionMessage(w), fixed = TRUE)) {
+                stop(conditionMessage(w), call. = FALSE)
+            }
+        }
+    )
 }
 #' @title Recreates a cluster worker
 #' @name .parallel_reset_node
