@@ -60,6 +60,7 @@ remove deprecated functions. The highlights below are grouped by theme.
 * Extend `sits_reclassify()` to support probability cubes (`probs_cube`)
 * Add support for multiple masked tiles in `sits_reclassify()`
 * Add a `resampling` argument to `sits_reclassify()` and warp with the exact transformation in `.gdal_merge_into()`
+* Add `sits_rasterize()` to burn a vector layer onto the grid of a cube
 
 ### Visualization
 * Add `sits_sankey()` to plot pixel-wise class trajectories from multi-temporal

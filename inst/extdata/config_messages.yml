@@ -348,6 +348,7 @@
 .raster_write_block: "unable to write block to outout file"
 .raster_write_rast_terra: "unable to write raster object"
 .raster_write_block_mismatch: "number of output files does not match number of layers"
+.rasterize_vector_path: "vector must be a path to a vector file, an sf object or a SpatVector"
 .recl_labels_expr_fn: "reclassification rules should be named"
 .recl_fn_cube_mask: "cube and mask values have different sizes"
 .recl_label_as_int: "invalid label(s) %s"

@@ -326,6 +326,47 @@
     .check_set_caller(".raster_open_vect")
     terra::vect(sf_object, ...)
 }
+#' @title Read a vector file as a raster package vector
+#' @keywords internal
+#' @noRd
+#' @param file    Path to a vector file
+#' @param extent  Named vector (xmin, xmax, ymin, ymax) in the CRS of the
+#'                file; only the features that touch it are read
+#' @return Raster package vector object
+.raster_read_vect <- function(file, extent = NULL) {
+    if (.has(extent)) {
+        extent <- terra::ext(extent[c("xmin", "xmax", "ymin", "ymax")])
+    }
+    terra::vect(x = .file_path_expand(file), extent = extent)
+}
+#' @title Write a raster package vector to a file
+#' @keywords internal
+#' @noRd
+#' @param vect  Raster package vector object
+#' @param file  Path of the file to be written
+#' @return The path of the file
+.raster_write_vect <- function(vect, file) {
+    terra::writeVector(x = vect, filename = file, overwrite = TRUE)
+    file
+}
+#' @title Change the coordinate reference system of a vector
+#' @keywords internal
+#' @noRd
+#' @param vect  Raster package vector object
+#' @param crs   Destination coordinate reference system
+#' @return Raster package vector object
+.raster_project_vect <- function(vect, crs) {
+    terra::project(x = vect, y = crs)
+}
+#' @title Coordinate reference system of a vector file
+#' @keywords internal
+#' @noRd
+#' @param file  Path to a vector file
+#' @return The coordinate reference system as WKT
+.raster_crs_vect <- function(file) {
+    # a proxy reads the description of the file, not its features
+    terra::crs(terra::vect(x = .file_path_expand(file), proxy = TRUE))
+}
 #' @title Rasterize a vector object onto a raster template
 #' @name .raster_rasterize
 #' @keywords internal
