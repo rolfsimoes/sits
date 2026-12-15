@@ -157,40 +157,19 @@ NULL
     torch_model
 }
 
-#' @title Resampling augmentation for joint-embedding SSL
-#' @name .ssl_apply_resampling
+#' @title Draw the two index sets of the resampling augmentation
+#' @name .ssl_resampling_draw
 #' @keywords internal
 #' @noRd
 #' @author Gilberto Camara, \email{gilberto.camara@@inpe.br}
 #' @description
-#' Generates two augmented views from a single multivariate time series using
-#' the resampling strategy of Saget et al. (2025), shared by the LeJEPA and
-#' VICReg pre-training methods. The series is upsampled to `2 * T` steps, two
-#' disjoint quarter-balanced subsequences of `T / 2` steps are drawn, and each
-#' is resampled back to the original length `T`.
-#' @param ts_mat Numeric matrix of shape `[n_times, n_bands]`.
-#' @return A named list with `view1` and `view2`, each a numeric matrix of
-#'   shape `[n_times, n_bands]`.
-#' @references
-#' Saget, A., Lafabregue, B., Cornuejols, A., & Gancarski, P. (2025).
-#' Resampling Augmentation for Time Series Contrastive Learning: Application to
-#' Remote Sensing. arXiv:2506.18587.
-.ssl_apply_resampling <- function(ts_mat) {
-    n_times <- nrow(ts_mat)
-    n_bands <- ncol(ts_mat)
-    t_up    <- 2L * n_times
-
-    # Step 1: Upsample to 2T timesteps via linear interpolation
-    orig_idx <- seq_len(n_times)
-    up_idx   <- seq(1, n_times, length.out = t_up)
-    up_mat   <- matrix(0, nrow = t_up, ncol = n_bands)
-    purrr::walk(seq_len(n_bands), function(b) {
-        up_mat[, b] <<- stats::approx(
-            orig_idx, ts_mat[, b], xout = up_idx, rule = 2
-        )$y
-    })
-
-    # Step 2: Draw two disjoint subsequences with quarter coverage
+#' Draws two disjoint quarter-balanced index sets of `T / 2` steps each over
+#' an upsampled series of `2 * T` steps (Saget et al., 2025). The sequence of
+#' random draws is the one of sits 2.0.0, so a seed gives the same views.
+#' @param n_times Integer. Number of time steps `T` of the series.
+#' @return A list with `idx1` and `idx2`, sorted integer vectors.
+.ssl_resampling_draw <- function(n_times) {
+    t_up         <- 2L * n_times
     t_sub        <- as.integer(n_times %/% 2)
     per_quarter  <- as.integer(t_sub %/% 4)
     quarter_size <- as.integer(t_up %/% 4)
@@ -201,15 +180,15 @@ NULL
         seq.int(start, end)
     })
 
-    idx1 <- integer(0)
-    idx2 <- integer(0)
-    for (q in quarters) {
+    # One sel1 draw, then one sel2 draw, per quarter in order
+    sels <- purrr::map(quarters, function(q) {
         sel1 <- sort(sample(q, per_quarter))
         remain <- setdiff(q, sel1)
         sel2 <- sort(sample(remain, per_quarter))
-        idx1 <- c(idx1, sel1)
-        idx2 <- c(idx2, sel2)
-    }
+        list(sel1 = sel1, sel2 = sel2)
+    })
+    idx1 <- as.integer(unlist(purrr::map(sels, function(s) s$sel1)))
+    idx2 <- as.integer(unlist(purrr::map(sels, function(s) s$sel2)))
 
     # Fill remaining slots from leftover indices
     used     <- union(idx1, idx2)
@@ -228,27 +207,160 @@ NULL
             idx2   <- sort(c(idx2, extra[seq_len(n_take)]))
         }
     }
-
-    sub1 <- up_mat[idx1, , drop = FALSE]
-    sub2 <- up_mat[idx2, , drop = FALSE]
-
-    # Step 3: Resample each subsequence to the original T positions
-    resample_to_t <- function(sub_mat, sub_idx) {
-        rng <- max(sub_idx) - min(sub_idx)
-        if (rng == 0) rng <- 1
-        rescaled <- (sub_idx - min(sub_idx)) / rng * (n_times - 1) + 1
-        out    <- matrix(0, nrow = n_times, ncol = n_bands)
-        target <- seq_len(n_times)
-        purrr::walk(seq_len(n_bands), function(b) {
-            out[, b] <<- stats::approx(
-                rescaled, sub_mat[, b], xout = target, rule = 2
-            )$y
-        })
-        out
-    }
-
-    list(
-        view1 = resample_to_t(sub1, idx1),
-        view2 = resample_to_t(sub2, idx2)
-    )
+    list(idx1 = idx1, idx2 = idx2)
 }
+
+#' @title Row-wise linear interpolation, equal to `stats::approx()`
+#' @name .ssl_interp_rows
+#' @keywords internal
+#' @noRd
+#' @author Rolf Simoes, \email{rolfsimoes@@gmail.com}
+#' @description
+#' Interpolates many series at once with the arithmetic of
+#' `stats::approx(x, y, xout = v, rule = 2)` for strictly increasing `x`, so
+#' the values are identical in double precision where R is built without
+#' fused multiply-add, as on x86-64.
+#' @param x Numeric matrix `[n_rows, n]`, one increasing knot vector per row.
+#' @param v Numeric matrix `[n_rows, m]`, the points to interpolate at.
+#' @param y List of numeric matrices `[n_rows, n]`, one per band.
+#' @return A list of numeric matrices `[n_rows, m]`, one per band.
+.ssl_interp_rows <- function(x, v, y) {
+    n      <- ncol(x)
+    n_rows <- nrow(x)
+    # Knots <= v give the bracket that the bisection of approx() finds
+    n_below <- purrr::reduce(
+        purrr::map(seq_len(n), function(j) x[, j] <= v),
+        `+`
+    )
+    lo <- as.vector(pmax(pmin(n_below, n - 1L), 1L))
+    rows  <- rep(seq_len(n_rows), times = ncol(v))
+    at_lo <- cbind(rows, lo)
+    at_hi <- cbind(rows, lo + 1L)
+    pick  <- function(mat, at) matrix(mat[at], nrow = n_rows)
+    x_lo  <- pick(x, at_lo)
+    x_hi  <- pick(x, at_hi)
+    below <- v < x[, 1L]
+    above <- v > x[, n]
+    purrr::map(y, function(y_k) {
+        y_lo <- pick(y_k, at_lo)
+        y_hi <- pick(y_k, at_hi)
+        # Parentheses fix the order of the floating point operations
+        out <- y_lo + (y_hi - y_lo) * ((v - x_lo) / (x_hi - x_lo))
+        out <- ifelse(v == x_lo, y_lo, out)
+        out <- ifelse(v == x_hi, y_hi, out)
+        out <- ifelse(below, y_k[, 1L], out)
+        ifelse(above, y_k[, n], out)
+    })
+}
+
+#' @title Torch Dataset with resampling augmentation for joint-embedding SSL
+#' @name .ssl_resampling_dataset
+#' @keywords internal
+#' @noRd
+#' @author Gilberto Camara, \email{gilberto.camara@@inpe.br}
+#' @author Rolf Simoes, \email{rolfsimoes@@gmail.com}
+#'
+#' @description
+#' A \code{torch::dataset} shared by the Barlow Twins, VICReg and LeJEPA
+#' pre-training methods. A batch holds two views of each series, made with
+#' the resampling strategy of Saget et al. (2025): the series is upsampled to
+#' `2 * T` steps, two disjoint quarter-balanced subsequences of `T / 2` steps
+#' are drawn, and each is resampled back to `T` steps. The views of the whole
+#' batch are computed on arrays. For the same random state they equal, in
+#' float32, the views that sits 2.0.0 built one series at a time.
+#'
+#' A batch is a list with:
+#' \describe{
+#'   \item{\code{x}}{A \code{float} tensor of shape
+#'     \code{[batch, 2, n_times, n_bands]}.}
+#'   \item{\code{y}}{A zero tensor of shape \code{[batch, 1]} (dummy target;
+#'     the losses ignore it).}
+#' }
+#'
+#' @param split   List with element \code{feats}, a numeric matrix of shape
+#'   \code{[n_samples, n_times * n_bands]}.
+#' @param n_times Integer. Number of time steps in the time series.
+#'
+#' @return A \code{torch::dataset} object compatible with
+#'   \code{torch::dataloader}.
+#' @references
+#' Saget, A., Lafabregue, B., Cornuejols, A., & Gancarski, P. (2025).
+#' Resampling Augmentation for Time Series Contrastive Learning: Application to
+#' Remote Sensing. arXiv:2506.18587.
+.ssl_resampling_dataset <- torch::dataset(
+    name = ".SSLResamplingDataset",
+
+    initialize = function(split, n_times) {
+        self$feats   <- split[["feats"]]
+        self$n_times <- as.integer(n_times)
+        self$n_bands <- as.integer(ncol(split[["feats"]]) / n_times)
+    },
+
+    .getbatch = function(i) {
+        nt     <- self$n_times
+        nb     <- self$n_bands
+        n_rows <- length(i)
+        t_up   <- 2L * nt
+
+        # Column t + (k - 1) * nt of a row is time t of band k
+        bands <- purrr::map(seq_len(nb), function(k) {
+            self$feats[i, (k - 1L) * nt + seq_len(nt), drop = FALSE]
+        })
+
+        # Step 1: upsample to 2T steps; same knots and points in every row
+        up_idx <- seq(1, nt, length.out = t_up)
+        up <- .ssl_interp_rows(
+            x = matrix(rep(seq_len(nt), each = n_rows), nrow = n_rows),
+            v = matrix(rep(up_idx, each = n_rows), nrow = n_rows),
+            y = bands
+        )
+
+        # Step 2: draw the indices series by series, in the order of i
+        draws <- purrr::map(seq_len(n_rows), function(b) {
+            .ssl_resampling_draw(nt)
+        })
+        target <- matrix(rep(seq_len(nt), each = n_rows), nrow = n_rows)
+
+        # Step 3: resample each subsequence back to T steps
+        view_of <- function(which_idx) {
+            # Every draw holds T %/% 2 indices, so the rows do not recycle
+            sub_idx <- matrix(
+                unlist(purrr::map(draws, function(d) d[[which_idx]])),
+                nrow = n_rows, byrow = TRUE
+            )
+            # Indices are sorted, so the first and last are min and max
+            first <- sub_idx[, 1L]
+            rng   <- sub_idx[, ncol(sub_idx)] - first
+            rng[rng == 0] <- 1
+            rescaled <- (sub_idx - first) / rng * (nt - 1) + 1
+            rows <- rep(seq_len(n_rows), times = ncol(sub_idx))
+            at   <- cbind(rows, as.vector(sub_idx))
+            sub  <- purrr::map(up, function(up_k) {
+                matrix(up_k[at], nrow = n_rows)
+            })
+            out <- .ssl_interp_rows(x = rescaled, v = target, y = sub)
+            torch::torch_tensor(
+                array(unlist(out), dim = c(n_rows, nt, nb)),
+                dtype = torch::torch_float()
+            )
+        }
+
+        list(
+            x = torch::torch_stack(
+                list(view_of("idx1"), view_of("idx2")),
+                dim = 2L
+            ),
+            y = torch::torch_zeros(c(n_rows, 1L), dtype = torch::torch_float())
+        )
+    },
+
+    .getitem = function(i) {
+        # An item has no batch dimension, as torch datasets expect
+        batch <- self$.getbatch(i)
+        list(x = batch[["x"]][1L, , , ], y = batch[["y"]][1L, ])
+    },
+
+    .length = function() {
+        nrow(self$feats)
+    }
+)

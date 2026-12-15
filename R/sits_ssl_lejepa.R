@@ -187,13 +187,13 @@ sits_ssl_lejepa <- function(samples          = NULL,
             validation_split = validation_split
         )
         n_val <- nrow(splits[["val"]][["feats"]])
-        train_ds <- .lejepa_resampling_dataset(
+        train_ds <- .ssl_resampling_dataset(
             splits[["train"]],
             n_times = n_times
         )
         # Stop if the training set does not fill one batch
         .check_train_batch(length(train_ds), batch_size)
-        val_ds <- .lejepa_resampling_dataset(
+        val_ds <- .ssl_resampling_dataset(
             splits[["val"]],
             n_times = n_times
         )

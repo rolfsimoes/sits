@@ -41,53 +41,6 @@
     )
 }
 
-#' @title Torch Dataset for LeJEPA with resampling augmentation
-#' @name .lejepa_resampling_dataset
-#' @keywords internal
-#' @noRd
-#' @author Gilberto Camara, \email{gilberto.camara@@inpe.br}
-#'
-#' @description
-#' A \code{torch::dataset} that yields one item per sample.  For each
-#' sample, two augmented views are created on-the-fly using the
-#' resampling strategy via \code{.ssl_apply_resampling()}.
-#'
-#' @param split   List with element \code{feats}, a numeric matrix
-#'   of shape \code{[n_samples, n_times * n_bands]}.
-#' @param n_times Integer. Number of time steps in the time series.
-#'
-#' @return A \code{torch::dataset} object compatible with
-#'   \code{torch::dataloader}.
-#'
-.lejepa_resampling_dataset <- torch::dataset(
-    name = ".LeJEPAResamplingDataset",
-
-    initialize = function(split, n_times) {
-        self$feats   <- split[["feats"]]
-        self$n_times <- as.integer(n_times)
-        self$n_bands <- as.integer(ncol(split[["feats"]]) / n_times)
-    },
-
-    .getitem = function(i) {
-        nt <- self$n_times
-        nb <- self$n_bands
-        sample_mat <- matrix(self$feats[i, ], nrow = nt, ncol = nb)
-        views <- .ssl_apply_resampling(sample_mat)
-
-        list(
-            x = torch::torch_stack(list(
-                torch::torch_tensor(views$view1, dtype = torch::torch_float()),
-                torch::torch_tensor(views$view2, dtype = torch::torch_float())
-            )),
-            y = torch::torch_zeros(1L, dtype = torch::torch_float())
-        )
-    },
-
-    .length = function() {
-        nrow(self$feats)
-    }
-)
-
 #' @title Sketched Isotropic Gaussian Regularization (SIGReg)
 #' @name .lejepa_sigreg
 #' @keywords internal

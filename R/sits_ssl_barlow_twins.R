@@ -193,13 +193,13 @@ sits_ssl_barlow_twins <- function(samples          = NULL,
         )
         n_val <- nrow(splits[["val"]][["feats"]])
         # Torch datasets with on-the-fly resampling augmentation
-        train_ds <- .ssl_barlow_twins_resampling_dataset(
+        train_ds <- .ssl_resampling_dataset(
             splits[["train"]],
             n_times = n_times
         )
         # Stop if the training set does not fill one batch
         .check_train_batch(length(train_ds), batch_size)
-        val_ds <- .ssl_barlow_twins_resampling_dataset(
+        val_ds <- .ssl_resampling_dataset(
             splits[["val"]],
             n_times = n_times
         )
