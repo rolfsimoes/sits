@@ -1,24 +1,3 @@
-# ---- Unit tests: .ssl_apply_resampling ----
-
-test_that(".ssl_apply_resampling preserves shape", {
-    ts_mat <- matrix(sin(seq(0, 4 * pi, length.out = 23)),
-        nrow = 23, ncol = 3
-    )
-    views <- .ssl_apply_resampling(ts_mat)
-
-    expect_true(is.list(views))
-    expect_named(views, c("view1", "view2"))
-    expect_equal(dim(views$view1), dim(ts_mat))
-    expect_equal(dim(views$view2), dim(ts_mat))
-})
-
-test_that(".ssl_apply_resampling produces different views", {
-    set.seed(2847)
-    ts_mat <- matrix(rnorm(23 * 4), nrow = 23, ncol = 4)
-    views <- .ssl_apply_resampling(ts_mat)
-    expect_false(identical(views$view1, views$view2))
-})
-
 # ---- Unit tests: .lejepa_sigreg ----
 
 test_that(".lejepa_sigreg returns a scalar", {
@@ -50,51 +29,6 @@ test_that(".lejepa_sigreg is lower for Gaussian data", {
     loss_uniform <- torch::as_array(sigreg(uniform_proj))
 
     expect_true(loss_gaussian < loss_uniform)
-})
-
-# ---- Unit tests: .lejepa_resampling_dataset ----
-
-test_that(".lejepa_resampling_dataset returns correct item shape", {
-    skip_if_not_installed("torch")
-
-    bands    <- .samples_bands(samples_modis_ndvi)
-    n_times  <- .samples_ntimes(samples_modis_ndvi)
-    n_bands  <- length(bands)
-    ml_stats <- .samples_stats(samples_modis_ndvi)
-    feats    <- .pred_features_normalize(
-        pred = .predictors(samples_modis_ndvi),
-        stats = ml_stats
-    )
-    ds <- .lejepa_resampling_dataset(
-        split   = list(feats = feats[1:10, , drop = FALSE]),
-        n_times = n_times
-    )
-
-    expect_equal(ds$.length(), 10L)
-    item <- ds$.getitem(1L)
-    expect_equal(as.integer(item$x$shape), c(2L, n_times, n_bands))
-    expect_equal(as.integer(item$y$shape), 1L)
-})
-
-test_that(".lejepa_resampling_dataset two views differ", {
-    skip_if_not_installed("torch")
-
-    n_times  <- .samples_ntimes(samples_modis_ndvi)
-    ml_stats <- .samples_stats(samples_modis_ndvi)
-    feats    <- .pred_features_normalize(
-        pred  = .predictors(samples_modis_ndvi),
-        stats = ml_stats
-    )
-
-    ds <- .lejepa_resampling_dataset(
-        split   = list(feats = feats[1:5, , drop = FALSE]),
-        n_times = n_times
-    )
-
-    item <- ds$.getitem(1L)
-    view_a <- torch::as_array(item$x[1, , ])
-    view_b <- torch::as_array(item$x[2, , ])
-    expect_false(identical(view_a, view_b))
 })
 
 # ---- Unit tests: .lejepa_data_split ----

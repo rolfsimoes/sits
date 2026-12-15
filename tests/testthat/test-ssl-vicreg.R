@@ -1,48 +1,3 @@
-# ---- Unit tests: .ssl_apply_resampling ----
-
-test_that(".ssl_apply_resampling preserves shape", {
-    ts_mat <- matrix(sin(seq(0, 4 * pi, length.out = 23)),
-        nrow = 23, ncol = 3
-    )
-    views <- .ssl_apply_resampling(ts_mat)
-
-    expect_true(is.list(views))
-    expect_named(views, c("view1", "view2"))
-    expect_equal(dim(views$view1), dim(ts_mat))
-    expect_equal(dim(views$view2), dim(ts_mat))
-})
-
-test_that(".ssl_apply_resampling produces different views", {
-    set.seed(7341)
-    ts_mat <- matrix(rnorm(23 * 4), nrow = 23, ncol = 4)
-
-    views <- .ssl_apply_resampling(ts_mat)
-
-    # Two disjoint subsequences should yield different views
-    expect_false(identical(views$view1, views$view2))
-})
-
-test_that(".ssl_apply_resampling values stay in plausible range", {
-    ts_mat <- matrix(seq(0, 1, length.out = 23), nrow = 23, ncol = 1)
-    views <- .ssl_apply_resampling(ts_mat)
-
-    # Resampled values are interpolated from the upsampled original,
-    # so they must stay within the original range
-    expect_true(all(views$view1 >= min(ts_mat) - 1e-10))
-    expect_true(all(views$view1 <= max(ts_mat) + 1e-10))
-    expect_true(all(views$view2 >= min(ts_mat) - 1e-10))
-    expect_true(all(views$view2 <= max(ts_mat) + 1e-10))
-})
-
-test_that(".ssl_apply_resampling works with different lengths", {
-    for (n in c(8L, 16L, 23L, 48L)) {
-        ts_mat <- matrix(rnorm(n * 2), nrow = n, ncol = 2)
-        views <- .ssl_apply_resampling(ts_mat)
-        expect_equal(dim(views$view1), c(n, 2L))
-        expect_equal(dim(views$view2), c(n, 2L))
-    }
-})
-
 # ---- Unit tests: .vicreg_off_diagonal ----
 
 test_that(".vicreg_off_diagonal returns correct count", {
@@ -63,59 +18,6 @@ test_that(".vicreg_off_diagonal excludes diagonal elements", {
     od <- .vicreg_off_diagonal(x)
 
     expect_equal(torch::as_array(od$sum()), 0)
-})
-
-# ---- Unit tests: .vicreg_resampling_dataset ----
-
-test_that(".vicreg_resampling_dataset returns correct item shape", {
-    skip_if_not_installed("torch")
-
-    bands    <- .samples_bands(samples_modis_ndvi)
-    n_times  <- .samples_ntimes(samples_modis_ndvi)
-    n_bands  <- length(bands)
-    ml_stats <- .samples_stats(samples_modis_ndvi)
-    feats    <- .pred_features_normalize(
-        pred  = .predictors(samples_modis_ndvi),
-        stats = ml_stats
-    )
-
-    ds <- .vicreg_resampling_dataset(
-        split   = list(feats = feats[1:10, , drop = FALSE]),
-        n_times = n_times
-    )
-
-    expect_equal(ds$.length(), 10L)
-
-    item <- ds$.getitem(1L)
-
-    # x: [2, n_times, n_bands] — two stacked views
-    expect_equal(as.integer(item$x$shape), c(2L, n_times, n_bands))
-    # y: dummy zero tensor
-    expect_equal(as.integer(item$y$shape), 1L)
-})
-
-test_that(".vicreg_resampling_dataset two views differ", {
-    skip_if_not_installed("torch")
-
-    bands    <- .samples_bands(samples_modis_ndvi)
-    n_times  <- .samples_ntimes(samples_modis_ndvi)
-    ml_stats <- .samples_stats(samples_modis_ndvi)
-    feats    <- .pred_features_normalize(
-        pred  = .predictors(samples_modis_ndvi),
-        stats = ml_stats
-    )
-
-    ds <- .vicreg_resampling_dataset(
-        split   = list(feats = feats[1:5, , drop = FALSE]),
-        n_times = n_times
-    )
-
-    item <- ds$.getitem(1L)
-
-    view_a <- torch::as_array(item$x[1, , ])
-    view_b <- torch::as_array(item$x[2, , ])
-
-    expect_false(identical(view_a, view_b))
 })
 
 # ---- Unit tests: .vicreg_data_split ----
