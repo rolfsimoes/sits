@@ -884,6 +884,18 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// C_ssl_resampling_draws
+Rcpp::List C_ssl_resampling_draws(int n_rows, int n_times);
+RcppExport SEXP _sits_C_ssl_resampling_draws(SEXP n_rowsSEXP, SEXP n_timesSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< int >::type n_rows(n_rowsSEXP);
+    Rcpp::traits::input_parameter< int >::type n_times(n_timesSEXP);
+    rcpp_result_gen = Rcpp::wrap(C_ssl_resampling_draws(n_rows, n_times));
+    return rcpp_result_gen;
+END_RCPP
+}
 // C_entropy_probs
 arma::mat C_entropy_probs(const arma::mat& x);
 RcppExport SEXP _sits_C_entropy_probs(SEXP xSEXP) {
@@ -984,6 +996,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_sits_segment_bayes", (DL_FUNC) &_sits_segment_bayes, 5},
     {"_sits_bayes_smoother_fraction", (DL_FUNC) &_sits_bayes_smoother_fraction, 6},
     {"_sits_softmax", (DL_FUNC) &_sits_softmax, 1},
+    {"_sits_C_ssl_resampling_draws", (DL_FUNC) &_sits_C_ssl_resampling_draws, 2},
     {"_sits_C_entropy_probs", (DL_FUNC) &_sits_C_entropy_probs, 1},
     {"_sits_C_margin_probs", (DL_FUNC) &_sits_C_margin_probs, 1},
     {"_sits_C_least_probs", (DL_FUNC) &_sits_C_least_probs, 1},

@@ -261,6 +261,10 @@ softmax <- function(values) {
     .Call(`_sits_softmax`, values)
 }
 
+C_ssl_resampling_draws <- function(n_rows, n_times) {
+    .Call(`_sits_C_ssl_resampling_draws`, n_rows, n_times)
+}
+
 C_entropy_probs <- function(x) {
     .Call(`_sits_C_entropy_probs`, x)
 }

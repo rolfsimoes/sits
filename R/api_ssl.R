@@ -157,59 +157,6 @@ NULL
     torch_model
 }
 
-#' @title Draw the two index sets of the resampling augmentation
-#' @name .ssl_resampling_draw
-#' @keywords internal
-#' @noRd
-#' @author Gilberto Camara, \email{gilberto.camara@@inpe.br}
-#' @description
-#' Draws two disjoint quarter-balanced index sets of `T / 2` steps each over
-#' an upsampled series of `2 * T` steps (Saget et al., 2025). The sequence of
-#' random draws is the one of sits 2.0.0, so a seed gives the same views.
-#' @param n_times Integer. Number of time steps `T` of the series.
-#' @return A list with `idx1` and `idx2`, sorted integer vectors.
-.ssl_resampling_draw <- function(n_times) {
-    t_up         <- 2L * n_times
-    t_sub        <- as.integer(n_times %/% 2)
-    per_quarter  <- as.integer(t_sub %/% 4)
-    quarter_size <- as.integer(t_up %/% 4)
-
-    quarters <- purrr::map(0:3, function(j) {
-        start <- j * quarter_size + 1L
-        end   <- min((j + 1L) * quarter_size, t_up)
-        seq.int(start, end)
-    })
-
-    # One sel1 draw, then one sel2 draw, per quarter in order
-    sels <- purrr::map(quarters, function(q) {
-        sel1 <- sort(sample(q, per_quarter))
-        remain <- setdiff(q, sel1)
-        sel2 <- sort(sample(remain, per_quarter))
-        list(sel1 = sel1, sel2 = sel2)
-    })
-    idx1 <- as.integer(unlist(purrr::map(sels, function(s) s$sel1)))
-    idx2 <- as.integer(unlist(purrr::map(sels, function(s) s$sel2)))
-
-    # Fill remaining slots from leftover indices
-    used     <- union(idx1, idx2)
-    leftover <- setdiff(seq_len(t_up), used)
-    need1    <- t_sub - length(idx1)
-    need2    <- t_sub - length(idx2)
-    if (need1 + need2 > 0L && length(leftover) > 0L) {
-        extra <- sample(leftover, min(need1 + need2, length(leftover)))
-        if (need1 > 0L) {
-            n_take <- min(need1, length(extra))
-            idx1   <- sort(c(idx1, extra[seq_len(n_take)]))
-            extra  <- extra[-seq_len(n_take)]
-        }
-        if (need2 > 0L && length(extra) > 0L) {
-            n_take <- min(need2, length(extra))
-            idx2   <- sort(c(idx2, extra[seq_len(n_take)]))
-        }
-    }
-    list(idx1 = idx1, idx2 = idx2)
-}
-
 #' @title Row-wise linear interpolation, equal to `stats::approx()`
 #' @name .ssl_interp_rows
 #' @keywords internal
@@ -266,8 +213,10 @@ NULL
 #' the resampling strategy of Saget et al. (2025): the series is upsampled to
 #' `2 * T` steps, two disjoint quarter-balanced subsequences of `T / 2` steps
 #' are drawn, and each is resampled back to `T` steps. The views of the whole
-#' batch are computed on arrays. For the same random state they equal, in
-#' float32, the views that sits 2.0.0 built one series at a time.
+#' batch are computed on arrays. The index draws are those of sits 2.0.0,
+#' made in C++ in the order of the rows of the batch, so for the same random
+#' state the views equal, in float32, those that sits 2.0.0 built one series
+#' at a time.
 #'
 #' A batch is a list with:
 #' \describe{
@@ -315,19 +264,14 @@ NULL
             y = bands
         )
 
-        # Step 2: draw the indices series by series, in the order of i
-        draws <- purrr::map(seq_len(n_rows), function(b) {
-            .ssl_resampling_draw(nt)
-        })
+        # Step 2: draw the indices of all rows in one C++ call
+        draws <- C_ssl_resampling_draws(n_rows, nt)
         target <- matrix(rep(seq_len(nt), each = n_rows), nrow = n_rows)
 
         # Step 3: resample each subsequence back to T steps
         view_of <- function(which_idx) {
-            # Every draw holds T %/% 2 indices, so the rows do not recycle
-            sub_idx <- matrix(
-                unlist(purrr::map(draws, function(d) d[[which_idx]])),
-                nrow = n_rows, byrow = TRUE
-            )
+            # Row r holds the sorted indices of the series i[r]
+            sub_idx <- draws[[which_idx]]
             # Indices are sorted, so the first and last are min and max
             first <- sub_idx[, 1L]
             rng   <- sub_idx[, ncol(sub_idx)] - first

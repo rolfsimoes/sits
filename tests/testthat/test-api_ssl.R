@@ -131,8 +131,8 @@ test_that("SSL resampling - a dataloader gives two-view batches", {
 })
 
 test_that("SSL resampling - the C++ draws of a batch are those of 2.0.0", {
-    # T = 23 fills leftover slots; T = 8 and T = 24 fill none
-    purrr::walk(c(8L, 23L, 24L), function(n_times) {
+    # T = 3, 5 and 23 fill leftover slots; T = 8 and T = 24 fill none
+    purrr::walk(c(3L, 5L, 8L, 23L, 24L), function(n_times) {
         purrr::walk(seq_len(50L), function(seed) {
             set.seed(seed)
             draws <- purrr::map(seq_len(5L), function(k) {
